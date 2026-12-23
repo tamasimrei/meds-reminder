@@ -8,7 +8,7 @@ if(NOT DEFINED ENV{KCONFIG_REPORT_VERBOSITY})
 endif()
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-project(meds_reminder)
+project(meds-reminder)
 
 # Build steps that parse Kconfig again (ldgen, the bootloader subproject) run outside
 # this CMake process, so hand the setting to every custom command as well.
