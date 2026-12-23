@@ -14,6 +14,7 @@ It only knows about button presses, not doses. If you're unsure whether you took
 | On | It's past the reminder time (7:00) and the button hasn't been pressed |
 | Flashing once a second | More than 26 hours since the last recorded dose (not before the first press ever) |
 | 4 flashes, 2 per second, then off | Button press registered |
+| Fast flicker for 1 second | Button held for 8 seconds: today's dose is reset |
 
 **Status LED** (the blue one on the board):
 
@@ -65,6 +66,7 @@ Everything else is at the top of `main/main.c`:
 | `REMIND_HOUR`, `REMIND_MINUTE` | 7:00 | When the LED turns on |
 | `DAY_START_HOUR` | 3 | A press from this hour on counts for the new day |
 | `OVERDUE_SECONDS` | 26 hours | When the LED starts flashing |
+| `LONG_PRESS_MS` | 8000 | How long to hold the button to reset today's dose |
 | `LED_PIN`, `BUTTON_PIN` | GPIO4, GPIO5 | See Wiring |
 | `STATUS_LED_PIN`, `STATUS_LED_ON_LEVEL` | GPIO8, 0 | Onboard LED and the level that lights it (0 = active-low) |
 
@@ -117,7 +119,8 @@ Then run **Developer: Reload Window** from the Command Palette. If the errors re
 - **First use:** with no press recorded yet, the LED comes on at 7:00 but never flashes.
 - **Power cut:** the last dose time is saved, but the clock needs Wi-Fi again after a restart. A software reset or a reflash keeps the clock running, so the reminder LED works right away. The status LED still waits for a fresh sync.
 - **Press before the clock is set:** remembered, then recorded once the time is known.
-- **Accidental press:** counts as taken. There is no undo.
+- **Pressing the button:** a press counts when you let go of the button.
+- **Accidental press:** hold the button for 8 seconds. The LED flickers and today's dose is cleared, so the reminder comes back as if you hadn't pressed. The previous day's dose time is restored, so overdue flashing still works. There's only one step of undo. A long press before the clock is set cancels the press waiting to be recorded.
 
 ## Troubleshooting
 

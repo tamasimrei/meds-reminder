@@ -5,6 +5,7 @@
 //   on              time to take your meds
 //   flashing 1/s    more than 26 hours since the last button press
 //   4 flashes 2/s   button press registered ("taken"), then off
+//   1 s flicker     button held 8 s: today's "taken" is reset
 //
 // Status LED (onboard, GPIO8)
 //   slow flashing   powered on, no Wi-Fi yet
@@ -45,6 +46,7 @@ _Static_assert(sizeof(WIFI_SSID) > 1, "Set the Wi-Fi SSID in idf.py menuconfig -
 #define REMIND_MINUTE   0
 #define DAY_START_HOUR  3   // a press from 3:00 on counts for the new day
 #define OVERDUE_SECONDS (26 * 3600)
+#define LONG_PRESS_MS   8000        // hold the button this long to reset today's "taken"
 
 #define LED_PIN    GPIO_NUM_4
 #define BUTTON_PIN GPIO_NUM_5
@@ -62,6 +64,7 @@ static int64_t s_ack_started = -1;              // millis() of the last "taken" 
 typedef enum { LED_OFF, LED_ON, LED_FLASH, LED_NO_CLOCK } led_mode_t;
 
 static time_t s_last_taken = 0;    // 0 = never recorded
+static time_t s_prev_taken = 0;    // the dose before s_last_taken, for reset
 
 static bool clock_is_set(time_t now) { return now > 1700000000; }
 
@@ -95,34 +98,66 @@ static led_mode_t choose_mode(time_t now)
 
 static int64_t millis(void) { return esp_timer_get_time() / 1000; }
 
+static void format_time(time_t when, char *text, size_t size)
+{
+    struct tm t;
+    localtime_r(&when, &t);
+    strftime(text, size, "%Y-%m-%d %H:%M:%S", &t);
+}
+
+// Saves both times so a reset can go back to the previous dose (survives power loss).
+static void save_taken(void)
+{
+    esp_err_t err = nvs_set_i64(s_nvs, "last_taken", (int64_t)s_last_taken);
+    if (err == ESP_OK) err = nvs_set_i64(s_nvs, "prev_taken", (int64_t)s_prev_taken);
+    if (err == ESP_OK) err = nvs_commit(s_nvs);
+    if (err != ESP_OK) ESP_LOGE(TAG, "Could not save: %s", esp_err_to_name(err));
+}
+
 static void record_taken(time_t when)
 {
     if (taken_today(when)) return;  // keep the time of the first press
+    s_prev_taken = s_last_taken;
     s_last_taken = when;
-    esp_err_t err = nvs_set_i64(s_nvs, "last_taken", (int64_t)when);  // survives power loss
-    if (err == ESP_OK) err = nvs_commit(s_nvs);
-    if (err != ESP_OK) ESP_LOGE(TAG, "Could not save: %s", esp_err_to_name(err));
+    save_taken();
 
-    struct tm t;
     char text[32];
-    localtime_r(&when, &t);
-    strftime(text, sizeof text, "%Y-%m-%d %H:%M:%S", &t);
+    format_time(when, text, sizeof text);
     ESP_LOGI(TAG, "Taken at %s", text);
 }
 
-#define ACK_FLASHES   4
-#define ACK_PERIOD_MS 500           // 2 flashes per second
+// Undo today's "taken": go back to the dose before it, so overdue flashing still works.
+static void reset_taken(time_t now)
+{
+    if (!clock_is_set(now) || !taken_today(now)) {
+        ESP_LOGI(TAG, "Reset: nothing taken today");
+        return;
+    }
+    s_last_taken = s_prev_taken;
+    s_prev_taken = 0;               // only one step of undo
+    save_taken();
+    ESP_LOGI(TAG, "Reset: today's dose cleared");
+}
 
-// Start the "taken" flashes; show_reminder_led plays them without blocking.
-static void acknowledge(void) { s_ack_started = millis(); }
+// Feedback patterns on the reminder LED, played without blocking the loop.
+typedef struct { int flashes; int period_ms; } ack_pattern_t;
+static const ack_pattern_t ACK_TAKEN = { 4, 500 };   // 4 flashes, 2 per second
+static const ack_pattern_t ACK_RESET = { 10, 100 };  // 1 s fast flicker
+static ack_pattern_t s_ack;
+
+static void acknowledge(ack_pattern_t pattern)
+{
+    s_ack = pattern;
+    s_ack_started = millis();
+}
 
 static void show_reminder_led(led_mode_t mode)
 {
     int64_t ms = millis();
     bool on = false;
     int64_t since_ack = ms - s_ack_started;
-    if (s_ack_started >= 0 && since_ack < ACK_FLASHES * ACK_PERIOD_MS) {
-        on = (since_ack % ACK_PERIOD_MS) < ACK_PERIOD_MS / 2;
+    if (s_ack_started >= 0 && since_ack < (int64_t)s_ack.flashes * s_ack.period_ms) {
+        on = (since_ack % s_ack.period_ms) < s_ack.period_ms / 2;
     } else {
         switch (mode) {
         case LED_OFF:      on = false; break;
@@ -145,21 +180,35 @@ static void show_status_led(void)
     gpio_set_level(STATUS_LED_PIN, on ? STATUS_LED_ON_LEVEL : !STATUS_LED_ON_LEVEL);
 }
 
-// True once per press, debounced.
-static bool button_pressed(void)
+typedef enum { BUTTON_NONE, BUTTON_SHORT, BUTTON_LONG } button_event_t;
+
+// Debounced. BUTTON_SHORT on release before LONG_PRESS_MS; BUTTON_LONG once,
+// while still held, when LONG_PRESS_MS is reached (the release is then ignored).
+static button_event_t button_event(void)
 {
     static int stable = 1, last_read = 1;
-    static int64_t changed_at = 0;
+    static int64_t changed_at = 0, pressed_at = 0;
+    static bool long_sent = false;
+    int64_t ms = millis();
     int reading = gpio_get_level(BUTTON_PIN);
     if (reading != last_read) {
         last_read = reading;
-        changed_at = millis();
+        changed_at = ms;
     }
-    if (reading != stable && millis() - changed_at > 30) {
+    if (reading != stable && ms - changed_at > 30) {
         stable = reading;
-        return stable == 0;
+        if (stable == 0) {
+            pressed_at = ms;
+            long_sent = false;
+        } else if (!long_sent) {
+            return BUTTON_SHORT;
+        }
     }
-    return false;
+    if (stable == 0 && !long_sent && ms - pressed_at >= LONG_PRESS_MS) {
+        long_sent = true;
+        return BUTTON_LONG;
+    }
+    return BUTTON_NONE;
 }
 
 static void on_time_synced(struct timeval *tv)
@@ -225,6 +274,9 @@ void app_main(void)
     int64_t saved = 0;
     nvs_get_i64(s_nvs, "last_taken", &saved);  // stays 0 on the first run
     s_last_taken = (time_t)saved;
+    saved = 0;
+    nvs_get_i64(s_nvs, "prev_taken", &saved);
+    s_prev_taken = (time_t)saved;
 
     setenv("TZ", TZ_INFO, 1);
     tzset();
@@ -249,14 +301,23 @@ void app_main(void)
     while (true) {
         time_t now = time(NULL);
 
-        if (button_pressed()) {
+        button_event_t button = button_event();
+        if (button == BUTTON_SHORT) {
             if (clock_is_set(now)) {
                 record_taken(now);
             } else {
                 press_pending = true;
                 pending_at = millis();
             }
-            acknowledge();
+            acknowledge(ACK_TAKEN);
+        } else if (button == BUTTON_LONG) {
+            if (press_pending) {
+                press_pending = false;
+                ESP_LOGI(TAG, "Reset: cancelled the press waiting for the clock");
+            } else {
+                reset_taken(now);
+            }
+            acknowledge(ACK_RESET);
         }
 
         if (press_pending && clock_is_set(now)) {
