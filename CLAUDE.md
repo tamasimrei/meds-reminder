@@ -18,6 +18,8 @@ idf.py -p <PORT> flash monitor   # Ctrl+] exits the monitor
 
 `sdkconfig.defaults` pins the target and 4 MB flash and holds the Wi-Fi placeholders. `sdkconfig` and `build/` are generated. Defaults only seed a new `sdkconfig`, so changing them means editing the existing `sdkconfig` too. VS Code IntelliSense reads `build/compile_commands.json` via the local, git-ignored `.vscode/c_cpp_properties.json`. There is no test suite and no linter configured.
 
+The top-level `CMakeLists.txt` sets `KCONFIG_REPORT_VERBOSITY=quiet` (unless already set) to hide ESP-IDF's own Kconfig NOTEs. Build steps outside the CMake process get it through `RULE_LAUNCH_CUSTOM`: `ldgen`, which rereads `build/config.env`, and the bootloader subproject. Run with `KCONFIG_REPORT_VERBOSITY=default` to see the notes again.
+
 ## Architecture
 
 Everything runs in a polling loop in `app_main` (10 ms tick), with no extra tasks. Never block in the loop; LED patterns are derived from `millis()` (e.g. the "taken" flashes key off `s_ack_started`). The only cross-task state is `s_wifi_connected` (written by the Wi-Fi event handler) and `s_ntp_synced` (written by the SNTP sync callback).
