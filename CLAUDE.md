@@ -16,11 +16,11 @@ idf.py build
 idf.py -p <PORT> flash monitor   # Ctrl+] exits the monitor
 ```
 
-`sdkconfig.defaults` only pins the target; `sdkconfig` and `build/` are generated. There is no test suite and no linter configured.
+`sdkconfig.defaults` pins the target and 4 MB flash and holds the Wi-Fi placeholders. `sdkconfig` and `build/` are generated. Defaults only seed a new `sdkconfig`, so changing them means editing the existing `sdkconfig` too. VS Code IntelliSense reads `build/compile_commands.json` via the local, git-ignored `.vscode/c_cpp_properties.json`. There is no test suite and no linter configured.
 
 ## Architecture
 
-Everything runs in a polling loop in `app_main` (10 ms tick), with no extra tasks. Never block in the loop; LED patterns are derived from `millis()` (e.g. the "taken" flashes key off `s_ack_started`). The only cross-task state is `s_wifi_connected`, written by the Wi-Fi event handler.
+Everything runs in a polling loop in `app_main` (10 ms tick), with no extra tasks. Never block in the loop; LED patterns are derived from `millis()` (e.g. the "taken" flashes key off `s_ack_started`). The only cross-task state is `s_wifi_connected` (written by the Wi-Fi event handler) and `s_ntp_synced` (written by the SNTP sync callback).
 
 - **State**: a single `time_t s_last_taken`, persisted in NVS (namespace `meds`, key `last_taken`) and reloaded at boot.
 - **Pure decision logic** sits between the `// --- logic begin ---` and `// --- logic end ---` markers: `meds_day_time`, `taken_today`, `choose_mode`. It depends only on `s_last_taken`, `now`, and the libc `TZ`, with no ESP-IDF calls. Keep it that way so it stays separable from the hardware code.

@@ -85,6 +85,29 @@ If ESP-IDF was installed with the ESP-IDF Installation Manager (EIM) or the VS C
 
 Press `Ctrl+]` to leave the monitor. After switching ESP-IDF versions, run `idf.py fullclean` first.
 
+### VS Code IntelliSense
+
+If VS Code shows "#include errors detected. Please update your includePath", point the C/C++ extension at the compile commands that the build writes. Create `.vscode/c_cpp_properties.json`:
+
+```json
+{
+    "configurations": [
+        {
+            "name": "ESP-IDF",
+            "compileCommands": "${workspaceFolder}/build/compile_commands.json",
+            "cStandard": "gnu17"
+        }
+    ],
+    "version": 4
+}
+```
+
+Then run **Developer: Reload Window** from the Command Palette. If the errors remain, also run **C/C++: Reset IntelliSense Database**.
+
+- `build/compile_commands.json` exists only after a build, so build once after a fresh clone or `idf.py fullclean`.
+- You can also add `"compilerPath"` with the full path to `riscv32-esp-elf-gcc`. It's under `~/.espressif/tools/riscv32-esp-elf/`, and the version folder changes with each ESP-IDF release, so update it when you upgrade.
+- `.vscode/` is git-ignored, so this file stays on your machine.
+
 ## How it behaves
 
 - **Early dose:** a press from 3:00 am on counts for that day, so the LED stays off at 7:00.
