@@ -1,0 +1,11 @@
+# ESP-IDF build output
+build/
+managed_components/
+
+# Generated config (sdkconfig.defaults is the tracked source)
+sdkconfig
+sdkconfig.old
+
+# Editor / OS
+.vscode/
+.DS_Store

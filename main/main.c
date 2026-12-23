@@ -1,16 +1,24 @@
 // Morning meds reminder for ESP32-C3 (native ESP-IDF, v5.1 or newer)
 //
-// LED off         taken today, or not time yet
-// LED on          time to take your meds
-// LED flashing    more than 26 hours since the last button press
-// Brief blip/2 s  the clock isn't set yet (no Wi-Fi since power-up)
+// Reminder LED (external, GPIO4)
+//   off             taken today, not time yet, or the clock isn't set
+//   on              time to take your meds
+//   flashing 1/s    more than 26 hours since the last button press
+//   4 flashes 2/s   button press registered ("taken"), then off
+//
+// Status LED (onboard, GPIO8)
+//   slow flashing   powered on, no Wi-Fi yet
+//   on              Wi-Fi connected, waiting for the time (NTP)
+//   off             clock set
 //
 // Wiring:  GPIO4 -> 330 ohm resistor -> LED long leg, LED short leg -> GND
 //          GPIO5 -> button -> GND  (uses the internal pull-up)
+//          GPIO8 is the Super Mini's onboard LED (active-low), nothing to wire
 
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -23,10 +31,14 @@
 #include "esp_wifi.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "sdkconfig.h"
 
 // ---------- Settings ----------
-#define WIFI_SSID "your-wifi"      // the C3 is 2.4 GHz only
-#define WIFI_PASS "your-password"
+// Wi-Fi credentials come from sdkconfig (git-ignored): set them with
+// `idf.py menuconfig` -> "Meds reminder". The C3 is 2.4 GHz only.
+#define WIFI_SSID CONFIG_MEDS_WIFI_SSID
+#define WIFI_PASS CONFIG_MEDS_WIFI_PASSWORD
+_Static_assert(sizeof(WIFI_SSID) > 1, "Set the Wi-Fi SSID in idf.py menuconfig -> Meds reminder");
 #define TZ_INFO   "PST8PDT,M3.2.0,M11.1.0"  // US Pacific, automatic DST
 
 #define REMIND_HOUR     7   // LED turns on at 7:00 local time
@@ -36,10 +48,15 @@
 
 #define LED_PIN    GPIO_NUM_4
 #define BUTTON_PIN GPIO_NUM_5
+#define STATUS_LED_PIN      GPIO_NUM_8
+#define STATUS_LED_ON_LEVEL 0       // onboard LED is wired to 3.3 V, so low = on
 // ------------------------------
 
 static const char *TAG = "meds";
 static nvs_handle_t s_nvs;
+static volatile bool s_wifi_connected = false;  // set from the event task
+static volatile bool s_ntp_synced = false;      // set from the SNTP callback, this boot only
+static int64_t s_ack_started = -1;              // millis() of the last "taken" press, -1 = none
 
 // --- logic begin ---
 typedef enum { LED_OFF, LED_ON, LED_FLASH, LED_NO_CLOCK } led_mode_t;
@@ -93,17 +110,39 @@ static void record_taken(time_t when)
     ESP_LOGI(TAG, "Taken at %s", text);
 }
 
-static void show_led(led_mode_t mode)
+#define ACK_FLASHES   4
+#define ACK_PERIOD_MS 500           // 2 flashes per second
+
+// Start the "taken" flashes; show_reminder_led plays them without blocking.
+static void acknowledge(void) { s_ack_started = millis(); }
+
+static void show_reminder_led(led_mode_t mode)
 {
     int64_t ms = millis();
     bool on = false;
-    switch (mode) {
-    case LED_OFF:      on = false; break;
-    case LED_ON:       on = true; break;
-    case LED_FLASH:    on = (ms % 500) < 250; break;
-    case LED_NO_CLOCK: on = (ms % 2000) < 50; break;
+    int64_t since_ack = ms - s_ack_started;
+    if (s_ack_started >= 0 && since_ack < ACK_FLASHES * ACK_PERIOD_MS) {
+        on = (since_ack % ACK_PERIOD_MS) < ACK_PERIOD_MS / 2;
+    } else {
+        switch (mode) {
+        case LED_OFF:      on = false; break;
+        case LED_ON:       on = true; break;
+        case LED_FLASH:    on = (ms % 1000) < 500; break;   // once a second
+        case LED_NO_CLOCK: on = false; break;               // shown on the status LED
+        }
     }
     gpio_set_level(LED_PIN, on);
+}
+
+// Uses s_ntp_synced, not clock_is_set(): the RTC keeps the time across software,
+// USB and flashing resets, so the clock can be set before Wi-Fi is up.
+static void show_status_led(void)
+{
+    bool on;
+    if (s_ntp_synced)           on = false;                       // time synced
+    else if (s_wifi_connected)  on = true;                        // waiting for NTP
+    else                        on = (millis() % 2000) < 1000;    // no Wi-Fi: slow flash
+    gpio_set_level(STATUS_LED_PIN, on ? STATUS_LED_ON_LEVEL : !STATUS_LED_ON_LEVEL);
 }
 
 // True once per press, debounced.
@@ -123,15 +162,14 @@ static bool button_pressed(void)
     return false;
 }
 
-// Three quick blinks: "got it".
-static void acknowledge(void)
+static void on_time_synced(struct timeval *tv)
 {
-    for (int i = 0; i < 3; i++) {
-        gpio_set_level(LED_PIN, 1);
-        vTaskDelay(pdMS_TO_TICKS(60));
-        gpio_set_level(LED_PIN, 0);
-        vTaskDelay(pdMS_TO_TICKS(60));
-    }
+    struct tm t;
+    char text[32];
+    localtime_r(&tv->tv_sec, &t);
+    strftime(text, sizeof text, "%Y-%m-%d %H:%M:%S", &t);
+    ESP_LOGI(TAG, "Clock synced: %s", text);
+    s_ntp_synced = true;
 }
 
 static void on_network_event(void *arg, esp_event_base_t base, int32_t id, void *data)
@@ -140,21 +178,28 @@ static void on_network_event(void *arg, esp_event_base_t base, int32_t id, void 
         esp_wifi_connect();
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         ESP_LOGW(TAG, "Wi-Fi disconnected, retrying");
+        s_wifi_connected = false;
         esp_wifi_connect();
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ESP_LOGI(TAG, "Wi-Fi connected, syncing the clock");
+        s_wifi_connected = true;
         esp_netif_sntp_start();    // then resyncs by itself
     }
 }
 
 static void start_network(void)
 {
+    if (strcmp(WIFI_SSID, "your-wifi") == 0) {   // placeholder from sdkconfig.defaults
+        ESP_LOGE(TAG, "Wi-Fi SSID is still the placeholder: set it in idf.py menuconfig -> Meds reminder");
+    }
+
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     esp_netif_create_default_wifi_sta();
 
     esp_sntp_config_t sntp = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
     sntp.start = false;            // started once we have an IP address
+    sntp.sync_cb = on_time_synced;
     ESP_ERROR_CHECK(esp_netif_sntp_init(&sntp));
 
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
@@ -184,7 +229,10 @@ void app_main(void)
     setenv("TZ", TZ_INFO, 1);
     tzset();
 
-    gpio_config_t led = { .pin_bit_mask = 1ULL << LED_PIN, .mode = GPIO_MODE_OUTPUT };
+    gpio_config_t led = {
+        .pin_bit_mask = (1ULL << LED_PIN) | (1ULL << STATUS_LED_PIN),
+        .mode = GPIO_MODE_OUTPUT,
+    };
     ESP_ERROR_CHECK(gpio_config(&led));
     gpio_config_t button = {
         .pin_bit_mask = 1ULL << BUTTON_PIN,
@@ -216,7 +264,8 @@ void app_main(void)
             press_pending = false;
         }
 
-        show_led(choose_mode(now));
+        show_reminder_led(choose_mode(now));
+        show_status_led();
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 }

@@ -1,0 +1,13 @@
+menu "Meds reminder"
+
+    config MEDS_WIFI_SSID
+        string "Wi-Fi SSID"
+        default ""
+        help
+            Network to join for clock sync. The ESP32-C3 is 2.4 GHz only.
+
+    config MEDS_WIFI_PASSWORD
+        string "Wi-Fi password"
+        default ""
+
+endmenu
