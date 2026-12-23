@@ -1,5 +1,10 @@
 // Morning meds reminder for ESP32-C3 (native ESP-IDF, v5.1 or newer)
 //
+// Copyright (c) 2026 Tom Imrei. MIT License, see LICENSE.
+// Not a medical device. Use entirely at your own risk: the author accepts no
+// responsibility for missed, late or wrong doses, or any harm from relying on
+// it. See "Not a medical device" in README.md.
+//
 // Reminder LED (external, GPIO4)
 //   off             taken today, not time yet, or the clock isn't set
 //   on              time to take your meds

@@ -137,3 +137,15 @@ Then run **Developer: Reload Window** from the Command Palette. If the errors re
   ```
 
 - **"Detected size larger than the one in the image header" warning:** the project is set for 4 MB of flash, which is what Super Mini boards have. If your board has more, change the flash size in `idf.py menuconfig` → Serial flasher config, or in `sdkconfig.defaults`.
+
+## Not a medical device
+
+This is a hobby project, not a medical device. It hasn't been tested, certified or approved for any medical use. It can fail without warning: the power goes out, Wi-Fi or the time server is unreachable, the clock is wrong, a part breaks, someone presses the button by accident, or the code has a bug.
+
+Don't rely on it to take medication correctly or on time. Always follow your doctor's or pharmacist's instructions, and use a pill organizer or another reliable method as your main check.
+
+If you build, use, change or share this design or code, you do so entirely at your own risk. The author accepts no responsibility or liability of any kind for missed, late, doubled or wrong doses, or for any harm, injury, loss or damage that results from using or relying on it.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The software and the hardware design are provided "as is", without warranty of any kind.
